@@ -3347,9 +3347,7 @@ class ScaleDataUpdateCoordinator:
 
         message = self._ambiguous_notification_message(
             weight_kg=weight_kg,
-            timestamp_display=self._format_notification_timestamp(
-                pending["timestamp"]
-            ),
+            timestamp_display=self._format_notification_timestamp(pending["timestamp"]),
             rows=rows,
             device_name=device_name,
             device_id=device_entry.id if device_entry else None,
@@ -3406,7 +3404,9 @@ class ScaleDataUpdateCoordinator:
 
         weight = fmt(weight_kg, 1)
         if any_match or unknown_names:
-            intro = f"**{weight}** at `{timestamp_display}` could be more than one person."
+            intro = (
+                f"**{weight}** at `{timestamp_display}` could be more than one person."
+            )
         else:
             intro = (
                 f"**{weight}** at `{timestamp_display}` didn't match anyone's "
