@@ -1,6 +1,6 @@
 assign_measurement:
   name: Assign measurement
-  description: Move a pending (unattributed) measurement to a user's history.
+  description: Move a pending (unattributed) measurement to a user's history. The scale's Assign buttons do the same for the newest one.
   fields:
     device_id:
       name: Scale device
@@ -11,13 +11,12 @@ assign_measurement:
           integration: renpho_fitness_scale_ble
     measurement_id:
       name: Measurement ID
-      description: ID of the pending measurement (read from the diagnostic sensor).
-      required: true
+      description: Optional. ID of the pending measurement (from the Pending Measurements sensor). Defaults to the newest pending one.
       selector:
         text:
     user_id:
-      name: User ID
-      description: ID of the user to attribute this measurement to.
+      name: User
+      description: User ID or display name of the person to attribute this measurement to.
       required: true
       selector:
         text:
@@ -66,5 +65,21 @@ remove_measurement:
     measurement_id:
       name: Measurement ID
       description: Optional. Defaults to the most recent measurement for the user.
+      selector:
+        text:
+
+discard_measurement:
+  name: Discard measurement
+  description: Drop a pending (unattributed) measurement without recording it for anyone.
+  fields:
+    device_id:
+      name: Scale device
+      required: true
+      selector:
+        device:
+          integration: renpho_fitness_scale_ble
+    measurement_id:
+      name: Measurement ID
+      description: Optional. Defaults to the newest pending measurement.
       selector:
         text:

@@ -100,9 +100,11 @@ from .const import (
     CONF_PERSON_ENTITY,
     CONF_ROUTER_STATE,
     CONF_SEX,
+    CONF_TOLERANCE_KG,
     CONF_USER_ID,
     CONF_USER_NAME,
     CONF_USER_PROFILES,
+    CONF_USUAL_WEIGHT_KG,
     CONF_USE_ALTERNATIVE_ALGORITHM,
     DOMAIN,
     HISTORY_RETENTION_DAYS,
@@ -112,7 +114,16 @@ from .const import (
     PROTOCOL_QN,
     PROTOCOL_X55AA,
     SYNTHETIC_RESISTANCE,
+    USER_MATCH_SETTING_KEYS,
     parse_notify_service,
+)
+from .matching import (
+    SOURCE_USUAL_WEIGHT,
+    CandidateMatch,
+    UserMatchSettings,
+    UserReference,
+    evaluate_candidates,
+    user_reference,
 )
 
 SYSTEM = platform.system()
@@ -1113,6 +1124,71 @@ class ScaleDataUpdateCoordinator:
         history = self._router.get_user_history(user_id)
         return history[-limit:] if limit else history
 
+    # ------------------------------------------------------------------
+    # Who-stepped-on matching (per-user usual weight + tolerance override)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _match_settings_for(profile: dict) -> UserMatchSettings:
+        return UserMatchSettings(
+            user_id=profile[CONF_USER_ID],
+            usual_weight_kg=profile.get(CONF_USUAL_WEIGHT_KG),
+            tolerance_kg=profile.get(CONF_TOLERANCE_KG),
+        )
+
+    def _evaluate_candidates(self, weight_kg: float) -> list[CandidateMatch]:
+        """Rank the users who could have made a reading (see `matching`)."""
+        return evaluate_candidates(
+            weight_kg,
+            datetime.now(tz=timezone.utc),
+            [self._match_settings_for(p) for p in self._user_profiles],
+            self._router.get_user_history,
+            self._router.config,
+        )
+
+    def get_user_reference(self, user_id: str) -> UserReference | None:
+        """Return the weight and ± window a reading is matched against for
+        ``user_id`` right now (``None`` if the user doesn't exist)."""
+        profile = self._user_profiles_by_id.get(user_id)
+        if profile is None:
+            return None
+        return user_reference(
+            self._match_settings_for(profile),
+            self._router.get_user_history(user_id),
+            datetime.now(tz=timezone.utc),
+            self._router.config,
+        )
+
+    def get_user_setting_kg(self, user_id: str, key: str) -> float | None:
+        """Return a per-user matching setting in kg (``None`` when not set)."""
+        if key not in USER_MATCH_SETTING_KEYS:
+            raise ValueError(f"Unknown user setting {key}")
+        profile = self._user_profiles_by_id.get(user_id)
+        if profile is None:
+            return None
+        value = profile.get(key)
+        return float(value) if value else None
+
+    def set_user_setting_kg(
+        self, user_id: str, key: str, value_kg: float | None
+    ) -> None:
+        """Set (or with ``None``/0, clear) a per-user matching setting.
+
+        Persisted with the rest of the profile; takes effect from the next
+        reading, no reload needed.
+        """
+        if key not in USER_MATCH_SETTING_KEYS:
+            raise ValueError(f"Unknown user setting {key}")
+        profile = self._user_profiles_by_id.get(user_id)
+        if profile is None:
+            raise KeyError(user_id)
+        if value_kg is None or value_kg <= 0:
+            profile.pop(key, None)
+        else:
+            profile[key] = round(float(value_kg), 3)
+        self._update_config_entry()
+        self._notify_diagnostic_listeners()
+
     def set_config_entry_id(self, entry_id: str) -> None:
         """Cache the config entry id for `_update_config_entry` and the
         per-entry device lookup in `async_get_device_entry`."""
@@ -1516,15 +1592,8 @@ class ScaleDataUpdateCoordinator:
         cached so ``_on_scale_data`` can route to that user even when no
         Profile was returned.
         """
-        from datetime import datetime, timezone
-
-        synthetic = WeightMeasurement(
-            weight_kg=weight_kg,
-            timestamp=datetime.now(tz=timezone.utc),
-            source_id=self.address,
-        )
         try:
-            ranked = self._router.evaluate_measurement(synthetic)
+            ranked = self._evaluate_candidates(weight_kg)
         except Exception:
             _LOGGER.exception("Router evaluation failed; falling back to weight-only")
             self._last_resolved_user_id = None
@@ -2496,15 +2565,8 @@ class ScaleDataUpdateCoordinator:
         Used in the unresolved (weight-only) path to populate the pending
         record's ``candidates`` so we can mobile-notify those users.
         """
-        from datetime import datetime, timezone
-
-        synthetic = WeightMeasurement(
-            weight_kg=weight_kg,
-            timestamp=datetime.now(tz=timezone.utc),
-            source_id=self.address,
-        )
         try:
-            ranked = self._router.evaluate_measurement(synthetic)
+            ranked = self._evaluate_candidates(weight_kg)
         except Exception:
             _LOGGER.exception("Router evaluation failed in pending-candidate compute")
             ranked = []
@@ -2753,6 +2815,37 @@ class ScaleDataUpdateCoordinator:
     def get_pending_measurements(self) -> dict[str, dict[str, Any]]:
         """Return a deep copy of the in-memory pending measurements dict."""
         return deepcopy(self._pending_measurements)
+
+    def get_newest_pending(self) -> tuple[str, dict[str, Any]] | None:
+        """Return ``(measurement_id, info)`` of the newest pending measurement.
+
+        This is the one the Assign/Discard buttons act on: the pending list is
+        a work queue and the newest entry is the weigh-in that just happened.
+        """
+        if not self._pending_measurements:
+            return None
+        measurement_id = max(
+            self._pending_measurements,
+            key=lambda mid: self._pending_measurements[mid].get("timestamp", ""),
+        )
+        return measurement_id, deepcopy(self._pending_measurements[measurement_id])
+
+    def discard_pending_measurement(self, measurement_id: str) -> bool:
+        """Drop a pending measurement without recording it for anyone.
+
+        For guests, pets, a laundry basket... Dismisses its notifications.
+        Returns False if ``measurement_id`` isn't pending.
+        """
+        pending = self._pending_measurements.pop(measurement_id, None)
+        if pending is None:
+            return False
+        self._dismiss_mobile_notifications(
+            measurement_id, services=list(pending.get("notified_mobile_services", []))
+        )
+        self._dismiss_persistent_notification(measurement_id)
+        self._update_config_entry()
+        self._notify_diagnostic_listeners()
+        return True
 
     def assign_pending_measurement(self, measurement_id: str, user_id: str) -> bool:
         """Attribute a pending measurement to a user.
@@ -3203,70 +3296,39 @@ class ScaleDataUpdateCoordinator:
         return notified
 
     async def _create_ambiguous_notification(self, measurement_id: str) -> None:
-        """Create the persistent_notification + dispatch mobile notifications."""
+        """Dispatch mobile notifications + create the persistent notification.
+
+        The persistent notification says who could have made the reading and
+        why, and points at the device page, where an Assign button per user
+        settles it in one press (no service-call YAML to copy).
+        """
         pending = self._pending_measurements.get(measurement_id)
         if pending is None:
             return
         weight_kg = pending["weight_kg"]
         candidates = list(pending.get("candidates", []))
 
-        device_entry = self.async_get_device_entry()
-        device_id = device_entry.id if device_entry else "DEVICE_ID"
-        device_name = device_entry.name if device_entry else self.device_name
-
-        # Rank candidates by distance from each user's last weight if available.
-        ranked: list[tuple[str, float | None, str]] = []
+        rows: list[tuple[str, UserReference | None, float | None]] = []
         for user_id in candidates:
             profile = self._user_profiles_by_id.get(user_id)
             if not profile:
                 continue
-            user_name = profile.get(CONF_USER_NAME, user_id)
-            last = self._router.get_user_last_measurement(user_id)
-            if last is None:
-                ranked.append((user_id, None, user_name))
-            else:
-                ranked.append((user_id, abs(weight_kg - last.weight_kg), user_name))
-        ranked.sort(key=lambda x: (x[1] is None, x[1] if x[1] is not None else 0.0))
+            ref = self.get_user_reference(user_id)
+            distance = (
+                abs(weight_kg - ref.reference_kg)
+                if ref is not None and ref.reference_kg is not None
+                else None
+            )
+            rows.append((profile.get(CONF_USER_NAME, user_id), ref, distance))
+        # Closest first; users with nothing to compare against last.
+        rows.sort(key=lambda row: (row[2] is None, row[2] or 0.0))
 
-        if not ranked:
+        if not rows:
             _LOGGER.error(
                 "Ambiguous notification called with zero candidates for %s",
                 measurement_id,
             )
             return
-
-        candidate_lines = ["**Candidates:**"]
-        for user_id, diff, user_name in ranked:
-            if diff is None:
-                candidate_lines.append(f"- **{user_name}** (`{user_id}`)")
-            else:
-                candidate_lines.append(
-                    f"- **{user_name}** (`{user_id}`) — ±{self._format_weight_for_display(diff, 1)}"
-                )
-        candidate_block = "\n".join(candidate_lines)
-
-        timestamp_display = self._format_notification_timestamp(pending["timestamp"])
-        weight_display = self._format_weight_for_display(weight_kg)
-        message = (
-            f"**Scale: {device_name}**\n\n"
-            "**Multiple users could match this measurement.**\n\n"
-            f"Weight: **{weight_display}**\n"
-            f"Time: `{timestamp_display}`\n\n"
-            f"{candidate_block}\n\n"
-            "**To assign this measurement:**\n"
-            "1. Copy the service call below\n"
-            "2. Go to **Developer Tools → Actions**\n"
-            "3. Paste, choose the right user_id, click **Perform Action**\n\n"
-            "```yaml\n"
-            f"action: {DOMAIN}.assign_measurement\n"
-            "data:\n"
-            f"  device_id: {device_id}\n"
-            f'  measurement_id: "{measurement_id}"\n'
-            '  user_id: "<SELECT_USER_ID_FROM_ABOVE>"\n'
-            "```\n\n"
-            "This notification will dismiss automatically once the "
-            "measurement is assigned."
-        )
 
         notified = await self._send_mobile_notifications_for_ambiguous_measurement(
             measurement_id, weight_kg, candidates
@@ -3276,14 +3338,104 @@ class ScaleDataUpdateCoordinator:
                 notified
             )
 
+        device_entry = self.async_get_device_entry()
+        device_name = (
+            (device_entry.name_by_user or device_entry.name)
+            if device_entry
+            else self.device_name
+        )
+
+        message = self._ambiguous_notification_message(
+            weight_kg=weight_kg,
+            timestamp_display=self._format_notification_timestamp(
+                pending["timestamp"]
+            ),
+            rows=rows,
+            device_name=device_name,
+            device_id=device_entry.id if device_entry else None,
+            phones_notified=bool(notified),
+        )
+
         self._ambiguous_notifications.add(measurement_id)
         persistent_notification.create(
             self.hass,
             message,
-            title=f"{device_name}: Choose User",
+            title=f"{device_name}: who weighed in?",
             notification_id=self._notification_id(measurement_id),
         )
         self._notify_diagnostic_listeners()
+
+    def _ambiguous_notification_message(
+        self,
+        *,
+        weight_kg: float,
+        timestamp_display: str,
+        rows: list[tuple[str, UserReference | None, float | None]],
+        device_name: str,
+        device_id: str | None,
+        phones_notified: bool,
+    ) -> str:
+        """Markdown body of the "who weighed in?" persistent notification.
+
+        ``rows`` is ``(user name, reference, distance from it)`` per candidate,
+        closest first; reference and distance are ``None`` for a user with
+        nothing to compare against.
+        """
+        fmt = self._format_weight_for_display
+        lines: list[str] = []
+        unknown_names: list[str] = []
+        any_match = False
+        for name, ref, distance in rows:
+            if ref is None or ref.reference_kg is None or distance is None:
+                unknown_names.append(name)
+                lines.append(
+                    f"- **{name}**: no weigh-ins yet, so any reading could be theirs"
+                )
+                continue
+            basis = (
+                "usual weight" if ref.source == SOURCE_USUAL_WEIGHT else "recent weight"
+            )
+            tolerance = ref.tolerance_kg or 0.0
+            inside = distance <= tolerance
+            any_match = any_match or inside
+            lines.append(
+                f"- **{name}**: {fmt(distance, 1)} from their {basis} of "
+                f"{fmt(ref.reference_kg, 1)} ({'inside' if inside else 'outside'} "
+                f"their ±{fmt(tolerance, 1)} window)"
+            )
+
+        weight = fmt(weight_kg, 1)
+        if any_match or unknown_names:
+            intro = f"**{weight}** at `{timestamp_display}` could be more than one person."
+        else:
+            intro = (
+                f"**{weight}** at `{timestamp_display}` didn't match anyone's "
+                "recent weight."
+            )
+
+        buttons = _join_names([f"**Assign to {name}**" for name, _r, _d in rows], "or")
+        if device_id:
+            where = f"open [{device_name}](/config/devices/device/{device_id})"
+        else:
+            where = f"open the {device_name} device"
+        assign = (
+            f"**Assign it:** {where} and press {buttons} "
+            "(or **Discard weigh-in** if it was nobody's)."
+        )
+        if phones_notified:
+            assign += " The phones set up for it got the same choice."
+
+        parts = [intro, "\n".join(lines), assign]
+        if unknown_names:
+            parts.append(
+                "**To stop seeing this:** set the usual weight for "
+                f"{_join_names(unknown_names, 'and')} on the same page, or assign "
+                "one of their weigh-ins."
+            )
+        parts.append(
+            "This goes away by itself once the weigh-in is assigned or discarded."
+        )
+        return "\n\n".join(parts)
 
     def _dismiss_persistent_notification(self, measurement_id: str) -> None:
         """Dismiss the persistent notification for a measurement, if any."""
@@ -3351,6 +3503,13 @@ class ScaleDataUpdateCoordinator:
         # Re-create with the trimmed list (async).
         self.hass.async_create_task(self._create_ambiguous_notification(measurement_id))
         return True
+
+
+def _join_names(names: list[str], conjunction: str) -> str:
+    """``[a]`` -> ``a``; ``[a, b]`` -> ``a or b``; ``[a, b, c]`` -> ``a, b or c``."""
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} {conjunction} {names[-1]}"
 
 
 def _get_device_registry(hass: HomeAssistant):

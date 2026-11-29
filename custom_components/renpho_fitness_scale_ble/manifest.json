@@ -50,13 +50,13 @@
   "dependencies": [
     "bluetooth_adapters"
   ],
-  "documentation": "https://github.com/ronnnnnnnnnnnnn/renpho_fitness_scale_ble",
+  "documentation": "https://github.com/curtis8523/renpho_fitness_scale_ble",
   "integration_type": "device",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/ronnnnnnnnnnnnn/renpho_fitness_scale_ble/issues",
+  "issue_tracker": "https://github.com/curtis8523/renpho_fitness_scale_ble/issues",
   "requirements": [
     "renpho-escs20m==0.8.0",
     "multi-user-scale-core==0.2.1"
   ],
-  "version": "0.5.1"
+  "version": "0.5.1.1"
 }

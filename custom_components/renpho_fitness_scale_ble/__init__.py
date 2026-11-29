@@ -40,12 +40,13 @@ from .repairs import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
 
 # Service constants
 SERVICE_ASSIGN_MEASUREMENT = "assign_measurement"
 SERVICE_REASSIGN_MEASUREMENT = "reassign_measurement"
 SERVICE_REMOVE_MEASUREMENT = "remove_measurement"
+SERVICE_DISCARD_MEASUREMENT = "discard_measurement"
 ATTR_MEASUREMENT_ID = "measurement_id"
 ATTR_USER_ID = "user_id"
 ATTR_FROM_USER_ID = "from_user_id"
@@ -71,13 +72,41 @@ def _get_coordinator_for_device(
     device_entry = device_registry.async_get(device_id)
     if not device_entry:
         raise HomeAssistantError(f"Device {device_id} not found")
-    for entry_id in device_entry.config_entries:
+    # HA 2026.x gave each device a single config entry and deprecated the
+    # `config_entries` set (removed in 2027.10); older cores only have the set.
+    if hasattr(device_entry, "config_entry_id"):
+        entry_ids = [device_entry.config_entry_id]
+    else:
+        entry_ids = list(device_entry.config_entries)
+    for entry_id in entry_ids:
         coord = hass.data.get(DOMAIN, {}).get(entry_id)
         if isinstance(coord, ScaleDataUpdateCoordinator):
             return coord
     raise HomeAssistantError(
         f"Device {device_entry.name or device_id} is not a Renpho scale"
     )
+
+
+def _resolve_user_id(coord: ScaleDataUpdateCoordinator, value: str) -> str:
+    """Accept a user_id or a display name (case-insensitive)."""
+    profiles = coord.get_user_profiles()
+    for profile in profiles:
+        if value == profile["user_id"]:
+            return value
+    for profile in profiles:
+        if value.casefold() == str(profile.get("name", "")).casefold():
+            return profile["user_id"]
+    raise HomeAssistantError(
+        f"User '{value}' not found. Available: "
+        f"{sorted(p['user_id'] for p in profiles)}"
+    )
+
+
+def _newest_pending_id(coord: ScaleDataUpdateCoordinator) -> str:
+    newest = coord.get_newest_pending()
+    if newest is None:
+        raise HomeAssistantError("No weigh-in is waiting to be assigned")
+    return newest[0]
 
 
 # ---------------------------------------------------------------------------
@@ -235,13 +264,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         async def handle_assign(call: ServiceCall) -> None:
             coord = _get_coordinator_for_device(hass, call.data[ATTR_DEVICE_ID])
-            mid = call.data[ATTR_MEASUREMENT_ID]
-            user_id = call.data[ATTR_USER_ID]
-            valid = {p["user_id"] for p in coord.get_user_profiles()}
-            if user_id not in valid:
-                raise HomeAssistantError(
-                    f"User '{user_id}' not found. Available: {sorted(valid)}"
-                )
+            user_id = _resolve_user_id(coord, call.data[ATTR_USER_ID])
+            mid = call.data.get(ATTR_MEASUREMENT_ID) or _newest_pending_id(coord)
             if mid not in coord.get_pending_measurements():
                 raise HomeAssistantError(
                     f"Measurement {mid} not pending for this scale"
@@ -256,7 +280,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=vol.Schema(
                 {
                     vol.Required(ATTR_DEVICE_ID): cv.string,
-                    vol.Required(ATTR_MEASUREMENT_ID): cv.string,
+                    vol.Optional(ATTR_MEASUREMENT_ID): cv.string,
                     vol.Required(ATTR_USER_ID): cv.string,
                 },
                 extra=vol.ALLOW_EXTRA,
@@ -312,6 +336,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 {
                     vol.Required(ATTR_DEVICE_ID): cv.string,
                     vol.Required(ATTR_USER_ID): cv.string,
+                    vol.Optional(ATTR_MEASUREMENT_ID): cv.string,
+                },
+                extra=vol.ALLOW_EXTRA,
+            ),
+        )
+
+        async def handle_discard(call: ServiceCall) -> None:
+            coord = _get_coordinator_for_device(hass, call.data[ATTR_DEVICE_ID])
+            mid = call.data.get(ATTR_MEASUREMENT_ID) or _newest_pending_id(coord)
+            if not coord.discard_pending_measurement(mid):
+                raise HomeAssistantError(
+                    f"Measurement {mid} not pending for this scale"
+                )
+
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_DISCARD_MEASUREMENT,
+            handle_discard,
+            schema=vol.Schema(
+                {
+                    vol.Required(ATTR_DEVICE_ID): cv.string,
                     vol.Optional(ATTR_MEASUREMENT_ID): cv.string,
                 },
                 extra=vol.ALLOW_EXTRA,
@@ -376,6 +421,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 SERVICE_ASSIGN_MEASUREMENT,
                 SERVICE_REASSIGN_MEASUREMENT,
                 SERVICE_REMOVE_MEASUREMENT,
+                SERVICE_DISCARD_MEASUREMENT,
             ):
                 if hass.services.has_service(DOMAIN, service):
                     hass.services.async_remove(DOMAIN, service)
