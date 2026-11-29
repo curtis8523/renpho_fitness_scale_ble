@@ -8,12 +8,13 @@ import voluptuous as vol
 from bleak_retry_connector import close_stale_connections_by_address
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import Platform, UnitOfMass
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.start import async_at_started
+from renpho_escs20m import WeightUnit
 
 from .const import (
     CONF_ENABLE_LIBRARY_LOGGING,
@@ -23,6 +24,7 @@ from .const import (
     CONF_PENDING_STATE,
     CONF_PROTOCOL,
     CONF_ROUTER_STATE,
+    CONF_SCALE_DISPLAY_UNIT,
     CONF_USER_PROFILES,
     DOMAIN,
     HISTORY_RETENTION_DAYS,
@@ -250,6 +252,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         protocol=entry.data.get(CONF_PROTOCOL, PROTOCOL_QN),
     )
     coordinator.set_config_entry_id(entry.entry_id)
+    # Before any platform is set up: the buttons and pending sensor render
+    # weights in this unit as soon as they're added.
+    coordinator.set_display_unit(
+        WeightUnit.LB
+        if entry.data.get(CONF_SCALE_DISPLAY_UNIT) == UnitOfMass.POUNDS
+        else WeightUnit.KG
+    )
     hass.data[DOMAIN][entry.entry_id] = coordinator
 
     try:
