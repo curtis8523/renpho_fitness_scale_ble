@@ -3295,7 +3295,22 @@ class ScaleDataUpdateCoordinator:
                 )
         return notified
 
-    async def _create_ambiguous_notification(self, measurement_id: str) -> None:
+    async def async_restore_pending_notifications(self) -> None:
+        """Re-create the notification for each weigh-in still pending.
+
+        Persistent notifications don't survive a restart, but pending
+        weigh-ins do (they're stored in the config entry), so without this a
+        weigh-in left unassigned before a restart silently waits on the
+        device page. Phones aren't notified again.
+        """
+        for measurement_id in list(self._pending_measurements):
+            await self._create_ambiguous_notification(
+                measurement_id, notify_phones=False
+            )
+
+    async def _create_ambiguous_notification(
+        self, measurement_id: str, *, notify_phones: bool = True
+    ) -> None:
         """Dispatch mobile notifications + create the persistent notification.
 
         The persistent notification says who could have made the reading and
@@ -3330,13 +3345,16 @@ class ScaleDataUpdateCoordinator:
             )
             return
 
-        notified = await self._send_mobile_notifications_for_ambiguous_measurement(
-            measurement_id, weight_kg, candidates
-        )
-        if measurement_id in self._pending_measurements:
-            self._pending_measurements[measurement_id]["notified_mobile_services"] = (
-                notified
+        if notify_phones:
+            notified = await self._send_mobile_notifications_for_ambiguous_measurement(
+                measurement_id, weight_kg, candidates
             )
+            if measurement_id in self._pending_measurements:
+                self._pending_measurements[measurement_id][
+                    "notified_mobile_services"
+                ] = notified
+        else:
+            notified = list(pending.get("notified_mobile_services", []))
 
         device_entry = self.async_get_device_entry()
         device_name = (

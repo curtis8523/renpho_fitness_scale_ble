@@ -286,3 +286,35 @@ async def test_notification_points_at_buttons_not_yaml(hass: HomeAssistant) -> N
     # Once Bob has a usual weight far away, he's no longer a candidate at all.
     coordinator.set_user_setting_kg("bob", "usual_weight_kg", 65.0)
     assert coordinator._compute_pending_candidates(106.3) == ["alice"]
+
+
+async def test_pending_notification_comes_back_after_restart(
+    hass: HomeAssistant,
+) -> None:
+    """Persistent notifications are in memory only; a stored pending weigh-in
+    gets its notification back at setup (without pinging phones again), and
+    assigning it dismisses it."""
+    from homeassistant.components import persistent_notification
+
+    entry = _entry()
+    coordinator = await _setup(hass, entry)
+    notification_id = coordinator._notification_id(PENDING_ID)
+
+    notifications = persistent_notification._async_get_or_create_notifications(hass)
+    assert notification_id in notifications
+    assert "**Assign to Alice**" in notifications[notification_id]["message"]
+
+    with patch.object(
+        coordinator, "_send_mobile_notifications_for_ambiguous_measurement"
+    ) as send_mobile:
+        await coordinator.async_restore_pending_notifications()
+    send_mobile.assert_not_called()
+
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": _eid(hass, "button", f"{ADDRESS}_alice_assign_pending")},
+        blocking=True,
+    )
+    await hass.async_block_till_done()  # dismiss() is queued as a job
+    assert notification_id not in notifications

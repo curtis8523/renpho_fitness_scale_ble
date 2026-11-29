@@ -405,6 +405,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.async_on_unload(async_at_started(hass, _scan_when_ready))
 
+    # Persistent notifications are lost on restart; pending weigh-ins aren't.
+    # Deferred like the scan above so the device page they link to exists.
+    @callback
+    def _restore_notifications_when_ready(hass: HomeAssistant) -> None:
+        hass.async_create_task(coordinator.async_restore_pending_notifications())
+
+    entry.async_on_unload(async_at_started(hass, _restore_notifications_when_ready))
+
     return True
 
 
