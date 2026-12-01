@@ -69,6 +69,7 @@ from .const import (
     PROTOCOL_AABB,
     PROTOCOL_QN,
     PROTOCOL_X55AA,
+    USER_MATCH_SETTING_KEYS,
     get_sensor_unique_id,
 )
 
@@ -1003,13 +1004,16 @@ class ScaleOptionsFlow(OptionsFlow):
 
             entity_reg = er.async_get(self.hass)
             device_name = self.config_entry.title
-            keys = [d.key for d in BODY_METRIC_DESCRIPTIONS] + ["weight"]
-            for sensor_key in keys:
-                unique_id = get_sensor_unique_id(
-                    device_name, selected_user_id, sensor_key
-                )
+            keys = [
+                *(("sensor", d.key) for d in BODY_METRIC_DESCRIPTIONS),
+                ("sensor", "weight"),
+                ("button", "assign_pending"),
+                *(("number", key) for key in USER_MATCH_SETTING_KEYS),
+            ]
+            for domain, key in keys:
+                unique_id = get_sensor_unique_id(device_name, selected_user_id, key)
                 if entity_id := entity_reg.async_get_entity_id(
-                    "sensor", DOMAIN, unique_id
+                    domain, DOMAIN, unique_id
                 ):
                     entity_reg.async_remove(entity_id)
             updated_profiles = [
