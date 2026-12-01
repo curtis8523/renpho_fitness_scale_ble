@@ -168,7 +168,22 @@ If the measurement is ambiguous (e.g., two users have similar weights, or a new 
 - **Mobile Notifications (if configured):** Each candidate user receives a personalized notification on their mobile device with actionable buttons:
   - "Assign to Me" — Assigns the measurement to that user
   - "Not Me" — Removes them from the candidate list. If candidates remain, the notifications are re-sent to the remaining users; if all decline, the measurement is dropped.
-- **Persistent Notifications:** A notification appears in the Home Assistant notifications panel with the measurement details and a copy-pasteable service-call snippet for manual assignment.
+- **Persistent Notifications:** A notification appears in the Home Assistant notifications panel saying how far the reading is from each candidate's recent (or usual) weight, with a link to the scale's device page and its Assign buttons.
+
+### Settling ambiguous weigh-ins
+
+The scale's device page has an **Assign to &lt;name&gt;** button for every user and a **Discard weigh-in** button. Each acts on the newest pending weigh-in (the one that just happened), and they are unavailable while nothing is pending. Their attributes show the weigh-in a press would act on (`weight`, `timestamp_display`, `measurement_id`). Put them on a dashboard (an entities card, or a tile per person) to settle a weigh-in from the bathroom tablet in one tap.
+
+If several weigh-ins are pending, press once per weigh-in, newest first; the notifications list each one's time.
+
+### Per-user matching settings
+
+Each user also gets two settings on the device page, entered in the scale's display unit:
+
+- **&lt;name&gt;'s usual weight:** what readings are compared against while the user has no weigh-ins yet. Without it, a brand-new user matches every reading, so every weigh-in is ambiguous until they have history. It is ignored once they have weigh-ins. `0` = not set.
+- **&lt;name&gt;'s match tolerance:** a fixed ± window replacing the adaptive one (by default about 4% of body weight, wider the longer since the last weigh-in, narrower or wider with more history). `0` = automatic.
+
+Both show what matching uses right now in their attributes: `compared_against` (recent weigh-ins, usual weight, or nothing yet), `reference_weight` and `current_tolerance`. The tolerance entity's `mode` says whether it is automatic or fixed. Changes apply from the next weigh-in; no reload needed.
 
 When you finally attribute a pending measurement to a user, the integration computes that user's body fat **off-scale** from the captured measurement data and the user's profile, so all derived body metrics still populate.
 
@@ -186,7 +201,7 @@ You can manage user profiles by navigating to your device in **Settings → Devi
 
 The integration provides services to manage measurements, especially for handling ambiguous weigh-ins. You can use these in scripts or automations, or call them directly from **Developer Tools → Actions**.
 
-All three take the Home Assistant `device_id` of the scale plus a `user_id` (a slug derived from the user's display name — e.g. `"jane"`, `"john2"` — visible on the **User Directory** diagnostic sensor's attributes) and, where applicable, a `measurement_id` (a stable opaque string read from the **Pending Measurements** diagnostic sensor or the per-user weight sensor's `weight_history` attribute).
+They take the Home Assistant `device_id` of the scale plus a `user_id` (a slug derived from the user's display name — e.g. `"jane"`, `"john2"` — visible on the **User Directory** diagnostic sensor's attributes) and, where applicable, a `measurement_id` (a stable opaque string read from the **Pending Measurements** diagnostic sensor or the per-user weight sensor's `weight_history` attribute).
 
 ### `renpho_fitness_scale_ble.assign_measurement`
 
@@ -198,8 +213,18 @@ Assign a pending (ambiguous) measurement to a specific user. Triggers the same s
 action: renpho_fitness_scale_ble.assign_measurement
 data:
   device_id: <your_scale_device_id>
-  measurement_id: "a3f8b2e0c4d149e6912f8a7b6c5d4e3f"
-  user_id: "jane"
+  user_id: "jane"  # or the display name, e.g. "Jane"
+  measurement_id: "a3f8b2e0c4d149e6912f8a7b6c5d4e3f"  # optional: defaults to the newest pending
+```
+
+### `renpho_fitness_scale_ble.discard_measurement`
+
+Drop a pending measurement without recording it for anyone (a guest, a pet, a laundry basket). If `measurement_id` is omitted, the newest pending measurement is dropped. Same as the scale's **Discard weigh-in** button.
+
+```yaml
+action: renpho_fitness_scale_ble.discard_measurement
+data:
+  device_id: <your_scale_device_id>
 ```
 
 ### `renpho_fitness_scale_ble.reassign_measurement`

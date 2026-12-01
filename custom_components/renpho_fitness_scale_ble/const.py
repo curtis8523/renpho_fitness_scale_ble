@@ -55,6 +55,12 @@ CONF_HEIGHT = "height"  # stored in cm
 CONF_USE_ALTERNATIVE_ALGORITHM = "use_alternative_algorithm"
 CONF_ATHLETE = "athlete"
 CONF_CREATED_AT = "created_at"
+# Matching overrides, both stored in kg and absent when not set. A usual
+# weight gives a user with no weigh-ins yet something to be matched against;
+# a tolerance replaces the adaptive ± window for that user.
+CONF_USUAL_WEIGHT_KG = "usual_weight_kg"
+CONF_TOLERANCE_KG = "tolerance_kg"
+USER_MATCH_SETTING_KEYS = (CONF_USUAL_WEIGHT_KG, CONF_TOLERANCE_KG)
 CONF_UPDATED_AT = "updated_at"
 
 # Imperial input field names (used in config flow only; not persisted)
