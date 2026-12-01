@@ -71,7 +71,13 @@ def _get_coordinator_for_device(
     device_entry = device_registry.async_get(device_id)
     if not device_entry:
         raise HomeAssistantError(f"Device {device_id} not found")
-    for entry_id in device_entry.config_entries:
+    # HA 2026.x gave each device a single config entry and deprecated the
+    # `config_entries` set (removed in 2027.10); older cores only have the set.
+    if hasattr(device_entry, "config_entry_id"):
+        entry_ids = [device_entry.config_entry_id]
+    else:
+        entry_ids = list(device_entry.config_entries)
+    for entry_id in entry_ids:
         coord = hass.data.get(DOMAIN, {}).get(entry_id)
         if isinstance(coord, ScaleDataUpdateCoordinator):
             return coord
